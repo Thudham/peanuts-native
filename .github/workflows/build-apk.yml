@@ -1,8 +1,20 @@
-name: Build Peanuts Native APK (dev-0.1.10)
+name: Build Peanuts Native APK (dev-0.1.10 Real Pack)
 
 on:
   workflow_dispatch:
     inputs:
+      git_ref:
+        description: "Branch to build (default: dev-0.1.10)"
+        required: true
+        default: "dev-0.1.10"
+      pr_number:
+        description: "Optional upstream PR number from igawa6/peanuts-native to merge before building"
+        required: false
+        default: ""
+      pack_engine:
+        description: "Pack engine property (-PnxPackEngine): real or device"
+        required: true
+        default: "real"
       app_name:
         description: "nxApp property"
         required: true
@@ -10,11 +22,11 @@ on:
       app_label:
         description: "nxLabel property"
         required: true
-        default: "Peanuts Native"
+        default: "Peanuts Native 0.1.10"
       app_id:
-        description: "Optional custom applicationId (-PnxAppId)"
+        description: "Optional custom applicationId (-PnxAppId) for side-by-side install"
         required: false
-        default: ""
+        default: "dev.nxnative.android.peanuts0110"
       games:
         description: "Optional comma-separated title IDs (-PnxGames)"
         required: false
@@ -26,57 +38,41 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout dev-0.1.10
+      - name: Checkout branch
         uses: actions/checkout@v4
         with:
-          ref: dev-0.1.10
+          ref: ${{ github.event.inputs.git_ref }}
+          fetch-depth: 0
           submodules: recursive
 
-      - name: Locate Gradle project
-        id: locate_gradle
-        shell: bash
+      - name: Optionally merge upstream PR
+        if: ${{ github.event.inputs.pr_number != '' }}
         run: |
-          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/igawa6/peanuts-native.git || true
+          git fetch upstream "pull/${{ github.event.inputs.pr_number }}/head:pr-${{ github.event.inputs.pr_number }}"
+          git merge --no-edit "pr-${{ github.event.inputs.pr_number }}"
 
-          echo "Workspace root: $(pwd)"
-          ls -la
-          echo "--- Searching for Gradle files ---"
-          find . -maxdepth 4 \
-            \( -name "settings.gradle*" -o \
-               -name "build.gradle*" -o \
-               -name "gradlew" \) \
-            -not -path "*/.*"
-
-          SETTINGS_FILE="$(
-            find . -maxdepth 4 \
-              \( -name "settings.gradle" -o \
-                 -name "settings.gradle.kts" -o \
-                 -name "settings.gradle.dcl" \) \
-              -not -path "*/.*" |
-              head -n 1
-          )"
-
+      - name: Locate Gradle root and inspect pack engine config
+        id: locate_gradle
+        run: |
+          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle.dcl" \) -not -path "*/.*" | head -n 1)
           if [ -n "$SETTINGS_FILE" ]; then
-            GRADLE_DIR="$(dirname "$SETTINGS_FILE")"
+            GRADLE_DIR=$(dirname "$SETTINGS_FILE")
           else
-            BUILD_FILE="$(
-              find . -maxdepth 4 \
-                \( -name "build.gradle" -o \
-                   -name "build.gradle.kts" -o \
-                   -name "build.gradle.dcl" \) \
-                -not -path "*/.*" |
-                head -n 1
-            )"
-
-            if [ -z "$BUILD_FILE" ]; then
-              echo "ERROR: No Gradle project found on dev-0.1.10."
-              exit 1
-            fi
-
-            GRADLE_DIR="$(dirname "$BUILD_FILE")"
+            BUILD_FILE=$(find . -maxdepth 4 \( -name "build.gradle" -o -name "build.gradle.kts" -o -name "build.gradle.dcl" \) -not -path "*/.*" | head -n 1)
+            GRADLE_DIR=$(dirname "$BUILD_FILE" 2>/dev/null || echo "")
           fi
 
-          echo "Detected Gradle root directory: $GRADLE_DIR"
+          if [ -z "$GRADLE_DIR" ]; then
+            echo "ERROR: No Gradle project found."
+            exit 1
+          fi
+
+          echo "Detected Gradle root: $GRADLE_DIR"
+          echo "--- Pack engine references in Gradle files ---"
+          grep -rnE "nxPack|packEngine|fake" "$GRADLE_DIR" || true
           echo "gradle_dir=$GRADLE_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
@@ -84,124 +80,63 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.12 and dependencies
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install Python build packages
-        shell: bash
         run: |
           python -m pip install --upgrade pip
-          python -m pip install \
-            "capstone>=5,<6" \
-            "lz4" \
-            "zbic==1.0.1.post1" \
-            "fonttools"
+          pip install "capstone>=5,<6" lz4 zbic==1.0.1.post1
 
-      - name: Install Android SDK and NDK
+      - name: Install Android SDK packages
         shell: bash
         run: |
-          set -e
-
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(
-              find "$SDK_ROOT/cmdline-tools" \
-                -type f \
-                -path "*/bin/sdkmanager" \
-                2>/dev/null |
-              head -n 1
-            )"
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' 2>/dev/null | head -n1)
           fi
-
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "SDKMANAGER not found below $SDK_ROOT"
-            exit 1
-          fi
-
+          test -n "$SDKMANAGER"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           export ANDROID_HOME="$SDK_ROOT"
-
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;28.2.13676358" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;26.3.11579264" \
             "cmake;3.22.1"
 
       - name: Build Android APK
-        shell: bash
-        env:
-          NX_PACK_ENGINE: fake
         run: |
-          set -e
-
           GRADLE_DIR="${{ steps.locate_gradle.outputs.gradle_dir }}"
           cd "$GRADLE_DIR"
 
-          if [ -x "./gradlew" ]; then
-            GRADLE_CMD="./gradlew"
-          elif [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            GRADLE_CMD="./gradlew"
-          else
-            GRADLE_CMD="gradle"
-          fi
-
-          EXTRA_ARGS=""
-
+          EXTRA_ARGS="-PnxPackEngine=${{ github.event.inputs.pack_engine }}"
           if [ -n "${{ github.event.inputs.games }}" ]; then
             EXTRA_ARGS="$EXTRA_ARGS -PnxGames=${{ github.event.inputs.games }}"
           fi
-
           if [ -n "${{ github.event.inputs.app_id }}" ]; then
             EXTRA_ARGS="$EXTRA_ARGS -PnxAppId=${{ github.event.inputs.app_id }}"
           fi
 
-          echo "Building in $(pwd)"
-          echo "Gradle command: $GRADLE_CMD"
-
-          "$GRADLE_CMD" apk \
+          chmod +x ./gradlew 2>/dev/null || true
+          ./gradlew apk --stacktrace \
             -PnxApp="${{ github.event.inputs.app_name }}" \
             -PnxLabel="${{ github.event.inputs.app_label }}" \
-            -PnxPackEngine=fake \
-            -PnxKits=bundled \
-            $EXTRA_ARGS \
-            --stacktrace
-
-      - name: Find built APKs
-        id: find_apks
-        shell: bash
-        run: |
-          set -e
-          find . -type f \
-            \( -name "*.apk" -o -name "*.aab" \) \
-            -print
-
-          COUNT="$(find . -type f -name "*.apk" | wc -l)"
-          echo "apk_count=$COUNT" >> "$GITHUB_OUTPUT"
-
-          if [ "$COUNT" -eq 0 ]; then
-            echo "ERROR: No APK was produced."
-            exit 1
-          fi
+            $EXTRA_ARGS
 
       - name: Upload built APK
         uses: actions/upload-artifact@v4
         with:
-          name: peanuts-native-dev-0.1.10-apk
+          name: peanuts-native-dev-0.1.10-real-apk
           path: |
             **/out/*.apk
             **/outputs/apk/**/*.apk
           if-no-files-found: error
-          retention-days: 14
