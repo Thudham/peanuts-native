@@ -12,7 +12,7 @@ on:
         required: true
         default: "Peanuts Native"
       app_id:
-        description: "Optional custom applicationId (-PnxAppId) for side-by-side install"
+        description: "Optional custom applicationId (-PnxAppId)"
         required: false
         default: ""
       games:
@@ -32,25 +32,48 @@ jobs:
           ref: dev-0.1.10
           submodules: recursive
 
-      - name: Locate Gradle root directory
+      - name: Locate Gradle project
         id: locate_gradle
+        shell: bash
         run: |
+          set -e
+
           echo "Workspace root: $(pwd)"
           ls -la
           echo "--- Searching for Gradle files ---"
-          find . -maxdepth 4 \( -name "settings.gradle*" -o -name "build.gradle*" -o -name "gradlew" \) -not -path "*/.*"
+          find . -maxdepth 4 \
+            \( -name "settings.gradle*" -o \
+               -name "build.gradle*" -o \
+               -name "gradlew" \) \
+            -not -path "*/.*"
 
-          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle.dcl" \) -not -path "*/.*" | head -n 1)
+          SETTINGS_FILE="$(
+            find . -maxdepth 4 \
+              \( -name "settings.gradle" -o \
+                 -name "settings.gradle.kts" -o \
+                 -name "settings.gradle.dcl" \) \
+              -not -path "*/.*" |
+              head -n 1
+          )"
+
           if [ -n "$SETTINGS_FILE" ]; then
-            GRADLE_DIR=$(dirname "$SETTINGS_FILE")
+            GRADLE_DIR="$(dirname "$SETTINGS_FILE")"
           else
-            BUILD_FILE=$(find . -maxdepth 4 \( -name "build.gradle" -o -name "build.gradle.kts" -o -name "build.gradle.dcl" \) -not -path "*/.*" | head -n 1)
-            GRADLE_DIR=$(dirname "$BUILD_FILE" 2>/dev/null || echo "")
-          fi
+            BUILD_FILE="$(
+              find . -maxdepth 4 \
+                \( -name "build.gradle" -o \
+                   -name "build.gradle.kts" -o \
+                   -name "build.gradle.dcl" \) \
+                -not -path "*/.*" |
+                head -n 1
+            )"
 
-          if [ -z "$GRADLE_DIR" ]; then
-            echo "ERROR: No Gradle project (settings.gradle* or build.gradle*) found on branch dev-0.1.10."
-            exit 1
+            if [ -z "$BUILD_FILE" ]; then
+              echo "ERROR: No Gradle project found on dev-0.1.10."
+              exit 1
+            fi
+
+            GRADLE_DIR="$(dirname "$BUILD_FILE")"
           fi
 
           echo "Detected Gradle root directory: $GRADLE_DIR"
@@ -61,52 +84,70 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Python 3.12 and dependencies
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python build packages
-        run: |
-          python -m pip install --upgrade pip
-          pip install "capstone>=5,<6" lz4 zbic==1.0.1.post1
 
-      - name: Install Android SDK packages
+      - name: Install Python build packages
         shell: bash
         run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            "capstone>=5,<6" \
+            "lz4" \
+            "zbic==1.0.1.post1" \
+            "fonttools"
+
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          set -e
+
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' 2>/dev/null | head -n1)
+            SDKMANAGER="$(
+              find "$SDK_ROOT/cmdline-tools" \
+                -type f \
+                -path "*/bin/sdkmanager" \
+                2>/dev/null |
+              head -n 1
+            )"
           fi
 
-          test -n "$SDKMANAGER"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "SDKMANAGER not found below $SDK_ROOT"
+            exit 1
+          fi
+
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           export ANDROID_HOME="$SDK_ROOT"
+
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;26.3.11579264" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" \
             "cmake;3.22.1"
 
       - name: Build Android APK
+        shell: bash
+        env:
+          NX_PACK_ENGINE: fake
         run: |
+          set -e
+
           GRADLE_DIR="${{ steps.locate_gradle.outputs.gradle_dir }}"
           cd "$GRADLE_DIR"
-
-          EXTRA_ARGS=""
-          if [ -n "${{ github.event.inputs.games }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS -PnxGames=${{ github.event.inputs.games }}"
-          fi
-          if [ -n "${{ github.event.inputs.app_id }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS -PnxAppId=${{ github.event.inputs.app_id }}"
-          fi
 
           if [ -x "./gradlew" ]; then
             GRADLE_CMD="./gradlew"
@@ -117,11 +158,43 @@ jobs:
             GRADLE_CMD="gradle"
           fi
 
-          echo "Building in $(pwd) using $GRADLE_CMD"
+          EXTRA_ARGS=""
+
+          if [ -n "${{ github.event.inputs.games }}" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS -PnxGames=${{ github.event.inputs.games }}"
+          fi
+
+          if [ -n "${{ github.event.inputs.app_id }}" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS -PnxAppId=${{ github.event.inputs.app_id }}"
+          fi
+
+          echo "Building in $(pwd)"
+          echo "Gradle command: $GRADLE_CMD"
+
           "$GRADLE_CMD" apk \
             -PnxApp="${{ github.event.inputs.app_name }}" \
             -PnxLabel="${{ github.event.inputs.app_label }}" \
-            $EXTRA_ARGS
+            -PnxPackEngine=fake \
+            -PnxKits=bundled \
+            $EXTRA_ARGS \
+            --stacktrace
+
+      - name: Find built APKs
+        id: find_apks
+        shell: bash
+        run: |
+          set -e
+          find . -type f \
+            \( -name "*.apk" -o -name "*.aab" \) \
+            -print
+
+          COUNT="$(find . -type f -name "*.apk" | wc -l)"
+          echo "apk_count=$COUNT" >> "$GITHUB_OUTPUT"
+
+          if [ "$COUNT" -eq 0 ]; then
+            echo "ERROR: No APK was produced."
+            exit 1
+          fi
 
       - name: Upload built APK
         uses: actions/upload-artifact@v4
@@ -131,3 +204,4 @@ jobs:
             **/out/*.apk
             **/outputs/apk/**/*.apk
           if-no-files-found: error
+          retention-days: 14
