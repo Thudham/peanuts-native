@@ -4,31 +4,32 @@ on:
   workflow_dispatch:
     inputs:
       git_ref:
-        description: "Branch to build (default: dev-0.1.10)"
+        description: "Branch to build"
         required: true
         default: "dev-0.1.10"
       pr_number:
-        description: "Optional upstream PR number from igawa6/peanuts-native to merge before building"
+        description: "Optional upstream PR number to merge"
         required: false
         default: ""
       pack_engine:
-        description: "Pack engine property (-PnxPackEngine): real or device"
+        description: "Pack engine property (-PnxPackEngine)"
         required: true
-        default: "real"
+        type: choice
+        options:
+          - fake
+          - native
+        default: "fake"
       app_name:
-        description: "nxApp property"
         required: true
         default: "peanuts"
       app_label:
-        description: "nxLabel property"
         required: true
         default: "Peanuts Native 0.1.10"
       app_id:
-        description: "Optional custom applicationId (-PnxAppId) for side-by-side install"
+        description: "Application ID suffix, such as peanuts0110"
         required: false
-        default: "dev.nxnative.android.peanuts0110"
+        default: "peanuts0110"
       games:
-        description: "Optional comma-separated title IDs (-PnxGames)"
         required: false
         default: ""
 
@@ -54,25 +55,22 @@ jobs:
           git fetch upstream "pull/${{ github.event.inputs.pr_number }}/head:pr-${{ github.event.inputs.pr_number }}"
           git merge --no-edit "pr-${{ github.event.inputs.pr_number }}"
 
-      - name: Locate Gradle root and inspect pack engine config
+      - name: Locate Gradle root
         id: locate_gradle
         run: |
-          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle.dcl" \) -not -path "*/.*" | head -n 1)
+          SETTINGS_FILE=$(find . -maxdepth 4 \
+            -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle.dcl" \) \
+            -not -path "*/.*" | head -n 1)
+
           if [ -n "$SETTINGS_FILE" ]; then
             GRADLE_DIR=$(dirname "$SETTINGS_FILE")
           else
-            BUILD_FILE=$(find . -maxdepth 4 \( -name "build.gradle" -o -name "build.gradle.kts" -o -name "build.gradle.dcl" \) -not -path "*/.*" | head -n 1)
-            GRADLE_DIR=$(dirname "$BUILD_FILE" 2>/dev/null || echo "")
-          fi
-
-          if [ -z "$GRADLE_DIR" ]; then
             echo "ERROR: No Gradle project found."
             exit 1
           fi
 
           echo "Detected Gradle root: $GRADLE_DIR"
-          echo "--- Pack engine references in Gradle files ---"
-          grep -rnE "nxPack|packEngine|fake" "$GRADLE_DIR" || true
           echo "gradle_dir=$GRADLE_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
@@ -84,7 +82,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Python 3.12 and dependencies
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -92,19 +90,15 @@ jobs:
       - name: Install Python build packages
         run: |
           python -m pip install --upgrade pip
-          pip install "capstone>=5,<6" lz4 zbic==1.0.1.post1
+          pip install "capstone>=5,<6" lz4 "zbic==1.0.1.post1"
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' 2>/dev/null | head -n1)
-          fi
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -path "*/bin/sdkmanager" | head -n 1)
           test -n "$SDKMANAGER"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export ANDROID_HOME="$SDK_ROOT"
+
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
@@ -114,14 +108,16 @@ jobs:
             "cmake;3.22.1"
 
       - name: Build Android APK
+        shell: bash
         run: |
-          GRADLE_DIR="${{ steps.locate_gradle.outputs.gradle_dir }}"
-          cd "$GRADLE_DIR"
+          cd "${{ steps.locate_gradle.outputs.gradle_dir }}"
 
           EXTRA_ARGS="-PnxPackEngine=${{ github.event.inputs.pack_engine }}"
+
           if [ -n "${{ github.event.inputs.games }}" ]; then
             EXTRA_ARGS="$EXTRA_ARGS -PnxGames=${{ github.event.inputs.games }}"
           fi
+
           if [ -n "${{ github.event.inputs.app_id }}" ]; then
             EXTRA_ARGS="$EXTRA_ARGS -PnxAppId=${{ github.event.inputs.app_id }}"
           fi
@@ -135,7 +131,7 @@ jobs:
       - name: Upload built APK
         uses: actions/upload-artifact@v4
         with:
-          name: peanuts-native-dev-0.1.10-real-apk
+          name: peanuts-native-dev-0.1.10-apk
           path: |
             **/out/*.apk
             **/outputs/apk/**/*.apk
