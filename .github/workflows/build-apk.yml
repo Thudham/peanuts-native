@@ -11,6 +11,10 @@ on:
         description: "Open PR label to fetch and merge from igawa6/peanuts-native"
         required: true
         default: "landed-0.1.10"
+      skip_prs:
+        description: "Optional comma-separated PR numbers to skip (e.g., 504)"
+        required: false
+        default: "504"
       pack_engine:
         description: "Pack engine property (-PnxPackEngine): real or device"
         required: true
@@ -53,6 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_LABEL: ${{ github.event.inputs.pr_label }}
+          SKIP_PRS: ${{ github.event.inputs.skip_prs }}
         run: |
           set -euo pipefail
 
@@ -78,13 +83,32 @@ jobs:
             exit 0
           fi
 
+          SKIP_CLEAN=" $(echo "${SKIP_PRS:-}" | tr -d '#' | tr ',;' ' ' | xargs) "
+
           echo "Open PRs matching label '${TARGET_LABEL}':"
           echo "$PR_NUMBERS"
 
           for pr in $PR_NUMBERS; do
+            pr=$(echo "$pr" | xargs)
+            [ -z "$pr" ] && continue
+
+            if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+              echo "ERROR: Invalid PR number '$pr'."
+              exit 1
+            fi
+
+            if [[ "$SKIP_CLEAN" == *" ${pr} "* ]]; then
+              echo "Skipping PR #${pr} (listed in skip_prs)"
+              continue
+            fi
+
             echo "=== Fetching and merging upstream PR #${pr} ==="
             git fetch upstream "pull/${pr}/head:pr-${pr}"
-            git merge --no-edit --no-ff "pr-${pr}"
+            if ! git merge --no-edit --no-ff "pr-${pr}"; then
+              echo "WARNING: Merge conflict on PR #${pr}; aborting merge for PR #${pr} so build can proceed."
+              git merge --abort || git reset --hard HEAD
+              continue
+            fi
             git submodule update --init --recursive
           done
 
@@ -121,62 +145,4 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Python 3.12 and dependencies
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Python build packages
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          pip install "capstone>=5,<6" lz4 zbic==1.0.1.post1
-
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' 2>/dev/null | head -n1)
-          fi
-          test -n "$SDKMANAGER"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export ANDROID_HOME="$SDK_ROOT"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;26.3.11579264" \
-            "cmake;3.22.1"
-
-      - name: Build Android APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          GRADLE_DIR="${{ steps.locate_gradle.outputs.gradle_dir }}"
-          cd "$GRADLE_DIR"
-
-          EXTRA_ARGS="-PnxPackEngine=${{ github.event.inputs.pack_engine }}"
-          if [ -n "${{ github.event.inputs.games }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS -PnxGames=${{ github.event.inputs.games }}"
-          fi
-          if [ -n "${{ github.event.inputs.app_id }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS -PnxAppId=${{ github.event.inputs.app_id }}"
-          fi
-
-          chmod +x ./gradlew 2>/dev/null || true
-          ./gradlew apk --stacktrace \
-            -PnxApp="${{ github.event.inputs.app_name }}" \
-            -PnxLabel="${{ github.event.inputs.app_label }}" \
-            $EXTRA_ARGS
-
-      - name: Upload built APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: peanuts-native-open-landed-0.1.10-apk
-          path: |
-            **/out/*.apk
-            **/outputs/apk/**/*.apk
-          if-no-files-found: error
+        uses:
