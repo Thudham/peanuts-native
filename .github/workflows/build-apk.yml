@@ -1,0 +1,33 @@
+name: Build Dev APK
+
+on:
+  workflow_dispatch: # Allows you to trigger this manually
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: dev-0.1.10
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Make gradlew executable
+        run: chmod +x ./android/gradlew
+
+      - name: Build APK
+        run: |
+          cd android
+          ./gradlew apk -PnxApp=peanuts -PnxLabel="Peanuts Native" -PnxPackEngine=fake
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PeanutsNative-dev-0.1.10
+          path: android/out/*.apk
