@@ -16,9 +16,9 @@ on:
         required: false
         default: "504"
       pack_engine:
-        description: "Pack engine property (-PnxPackEngine): native or fake"
+        description: "Pack engine property (-PnxPackEngine): fake or native"
         required: true
-        default: "native"
+        default: "fake"
       app_name:
         description: "nxApp property"
         required: true
