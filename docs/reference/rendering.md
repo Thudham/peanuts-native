@@ -1346,6 +1346,17 @@ The Vulkan layer (`dm/gfx/vk/hle_vk.m`) was written for Hades; Super Mario Galax
 - **Fix:** `vk_shaders.py` builds a variant `vk_<key>_d` with that output at `[[color(0), index(1)]]`, which the host takes for pipelines whose blend reads source 1.
 - **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md).
 
+<!-- PEANUTS begin -->
+### A NaN kept in a target by ONE, ZERO blending (Android)
+
+<!-- PEANUTS: an entry of this fork. -->
+- **Symptom:** (Android, Qualcomm's driver) characters covered in staircase-shaped magenta or red blocks that come and go, steady for seconds, then grow or vanish; Turnip on the same phone draws them clean. A dump of the effect's target (`DM_VK_IMG_DUMP`) shows NaN texels in 4×4 and 8×8 tiles where the blocks are, and `DM_VK_NANSCAN` names a draw whose inputs hold no NaN (`DM_VK_NANSCAN=2`, `DM_VK_NANSCAN_FS`), and whose pixel shader samples no NaN (the module with a NaN sample painted green, `DM_VK_SPV_OVERRIDE`, draws no green).
+- **Cause:** the draw blends with ONE, ZERO and ADD for colour and alpha, which means "write the source". In IEEE arithmetic, as Adreno's blender computes it, ZERO times a NaN in the target is NaN, so once any NaN reaches the target it stays through every such copy over it. Ori and the Will of the Wisps draws its characters' effect as screen tiles (a vertex shader that builds 3,600 quads from `gl_VertexIndex` and keeps the ones a mask marks), copying an edge-filtered picture back into its R11G11B10F target (`784561565f487a43`) with that blending. A few NaN texels from other passes on Qualcomm's driver (none on Turnip) were kept and spread by the blur passes after it. Where those first NaN come from is open.
+- **Fix:** `vka_draw.c` (the pipeline key's colour state) gives an attachment that blends ONE, ZERO, ADD for colour and alpha the state of an unblended one: the target takes the source, and the pipelines are those of unblended draws. For every finite target value the result is the same. `DM_VK_BLEND_COPY=0` (live) blends as the game asks.
+- **Check (2026-11-30, Adreno 750, Qualcomm's driver 512.762):** Ori's opening and the Ku cutscene with the rule: no blocks in an 89 s recording; with `DM_VK_BLEND_COPY=0` the blocks were back from the first shot of the cutscene. Turnip PurpleVK 26.3.0: no change.
+- **Found on:** [Ori and the Will of the Wisps](../../dm/games/01008DD013200000/README.md).
+<!-- PEANUTS end -->
+
 ### Scaled and three-component vertex formats
 
 - **Symptom:** Metal's validation aborts on a buffer layout no mapped attribute uses.
@@ -1629,6 +1640,15 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Cause:** `mtl_present` took `vka_fence_last()`, the last fence *reserved*. `mtl_sub_commit` reserves its fence at its top and hands the batch to the queue at its end, and `nvnQueuePresentTexture` does not take the submit lock, so a present during another thread's commit queued its copy with a wait for a timeline value only a batch queued after it signals: a wait-before-signal on one queue, which the Adreno 840 driver never resolves. The present thread's priority decides how often the race comes up: once in a first-level load at normal priority, 128 times with it at display priority (android-perf's ADPF session), which is why that branch hung and `android-int` did not. Freeing a pool after the 2 s wait then freed memory under queued work.
 - **Fix:** the present waits for `vka_fence_queued()`, the last value a `vkQueueSubmit` signals (kept under the queue lock), and `present_one` clamps to it under that lock. Hangs no longer escalate (`vka_dev.c`): a fence without progress for `DM_VK_HANG_S` (6 s) is a declared hang: a `[RED]` line with what the stuck submission held, nothing more submitted or presented, every fence done, pool memory the GPU may still use kept instead of freed, and `dm_host_shutdown` (`DM_VK_HANG_EXIT=0` runs on without the GPU). `DM_VK_TEST_HANG=1,<ticket>` / `2,<ticket>` makes one present wait for an unqueued / never-signalled value, to check both.
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) on the Honor PNM-N49 (android-perf c1ff15fa, three hangs loading the first level).
+
+<!-- PEANUTS begin -->
+### Black bands with frame generation and host-signalled timelines (Android, Turnip)
+
+- **Symptom:** (Android) black bands flash across the picture while frame generation is on, when the game frame is still on the GPU at the present; `DM_VK_TL_HOST=0` removes them.
+- **Cause:** `present_main` queued each generated frame with fence 0, so `present_one` skipped the CPU pre-wait (`DM_VK_PRESENT_PREWAIT`) for it. With host-signalled timelines the driver holds the frame generation submission, and everything queued behind it, until the host signals the game frame's value, so Android could show the swapchain image before the generated picture was in it.
+- **Fix:** a generated frame carries the game frame's fence (`DM_LSFG_GEN_PREWAIT`, live, default 1; 0 is fence 0, as before).
+- **Found on:** [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md), [Super Mario Odyssey](../../dm/games/0100000000010000/README.md) and [Breath of the Wild](../../dm/games/01007EF00011E000/README.md) on the AYN Thor ([issue #758](https://github.com/igawa6/peanuts-native/issues/758)).
+<!-- PEANUTS end -->
 
 ### Placed pool memory split by mprotect on the Adreno driver
 
@@ -2092,3 +2112,13 @@ On the Retroid Pocket Flip 2, PurpleVK T30 (`git-62ac221a33`) reports a 33.11 ns
 - **Cause:** `DM_VK_SPARSE_PLAIN_TRACK` (`vka_tex.c` `storage_mode`) tracked only block-compressed `SPARSE` textures in CPU-accessible plain pools, so uncompressed `BGRA8` heightmaps filled once before CPU streaming stayed zero/stale. In addition, `mirror_mip_storage` / `vka_tex_mirror_mip` accepted only `NVN_TEXTURE_TARGET_2D` (`layers == 1`) and required `nvn_ft_tracked` (`tex_flush_upload`) or prior tracking on an empty destination, so `2D_ARRAY` and `SPARSE` plain-pool mip copies marked the destination `gpu_owned` and dropped subsequent CPU mip-0 writes.
 - **Fix:** with the profile key `sparse_plain_all on` (off by default; `DM_VK_SPARSE_PLAIN_ALL=0` / `1` overrides), `storage_mode` tracks any non-`IMAGE`, non-`COMPRESSIBLE` `SPARSE` texture in a CPU-accessible plain pool while `DM_VK_SPARSE_PLAIN_TRACK` is on, and `mirror_mip_storage` / `vka_tex_mirror_mip` mirrors `NVN_TEXTURE_TARGET_2D_ARRAY` per layer and accepts `SPARSE` plain-pool destinations without requiring `tex_flush_upload` (`dm/gfx/vk_android/vka_sparse_plain.h`, checked by `t_android_sparse_plain`).
 - **Found on:** Borderlands 3 Ultimate Edition (`01009970122E4000`, UE 4.20), AYN Odin 2, Turnip 27.0.0-R2.
+<!-- PEANUTS begin -->
+### Cross-format in-place compute storage image aliasing (Android)
+
+<!-- PEANUTS: an entry of this fork. -->
+- **Symptom:** (Android, Qualcomm's system driver `driverID` 8, and rarely on Turnip `driverID` 18) transient bright white or tinted blooming orbs in outdoors scenes: occasional `8x4` (32-texel) blocks saturating `VK_FORMAT_B10G11R11_UFLOAT_PACK32` to `65024` for 1–2 frames, smeared by downstream bloom.
+- **Cause:** binding the same image subresource simultaneously as a read-only storage image in one format/class (e.g. `R32_UINT`) and a written storage image in another (e.g. `B10G11R11_UFLOAT_PACK32`) in a single compute dispatch (`computedeferredcomposite_cs` `7376789d2f755269` reading and writing `serial 2` in place) triggers an in-place per-`8x4`-wave/tile read-write cache hazard on Adreno.
+- **Fix:** `vka_csalias.h` / `vka_draw.c` (`cs_img_alias_prep`) / `vka_tex.c` (`vka_tex_csa_probe`, `vka_tex_alias_copy`): when `DM_VK_CS_IMG_ALIAS=1` (default `0`; games that need it turn it on through a profile `option` and `recommend` row in `game.tsv`), compare bound storage images under one lock (`vka_tex_csa_probe`), find same-subresource cross-format/cross-class read+write aliases (`vka_csa_find`), and copy each read-only subresource into a per-dispatch disjoint cached scratch image (`vkCmdCopyImage`, `VKA_CSA_CACHE`, `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` for cube views). `class_twin` (`vka_tex.c`) also maps `B10G11R11_UFLOAT_PACK32` / `E5B9G9R9_UFLOAT_PACK32` to `R32_UINT` / `R32_SINT` so packed 32-bit float targets can be viewed as integer storage images. Checked in `dm/host/tests/t_android_csalias.c`.
+  - **Why a copy rather than SPIR-V `Aliased` + `Coherent`:** which storage bindings alias depends on runtime texture IDs, so marking them in SPIR-V would require either decorating every multi-storage compute shader in the offline chain (forcing a chain rebuild and losing non-aliasing optimizations everywhere) or compiling pipeline variants on first alias hit. Moreover, `Aliased` and `Coherent` only constrain compiler reordering and cache visibility rather than preventing cross-wave/cross-format read-vs-write hazards on shared Adreno tiles/UBWC blocks or scaled coordinates without an execution barrier across waves. Copying the read-only subresource upfront guarantees pre-dispatch snapshot semantics with no SPIR-V rewrite (`Aliased` + `Coherent` was not A/B-tested on Qualcomm's driver).
+- **Found on:** DOOM (2016), `0100416004C00000` (its note comes with the game's bring-up).
+<!-- PEANUTS end -->

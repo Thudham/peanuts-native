@@ -4082,6 +4082,33 @@ Prevents `primitive restart index 0xffff is not the all-ones index` `[RED]` diag
 
 Upstream candidate: yes (general NVN semantics, checked in `dm/gfx/tests/t_nvn.c`).
 
+### Single-lane subgroup capability strip & GS input array reuse (2026-11-29)
+
+| File | Hunks | Change | Marker |
+|---|---|---|---|
+| `dm/gfx/vk_android/vka_spvpatch.c` | 5 | Strip unused `GroupNonUniform*` capabilities and dead rewritten subgroup built-in variable/decorations/`OpEntryPoint` IDs in `vka_spv_subgroup_single`; reuse existing `SCInput` per-vertex arrays by `Location` in `vka_spv_gs_link` | `PEANUTS` |
+| `dm/host/tests/t_android_spvpatch.c` | 1 | Unit tests for `GroupNonUniform*` capability stripping, `SubgroupId` preservation, and `vka_spv_gs_link` input reuse (validated with `spirv-val`) | `PEANUTS` |
+| `docs/reference/shaders.md` | 1 | Single-lane subgroup rewrite and GS input reuse entry | `PEANUTS` |
+| `docs/agents/symptoms.md` | 1 | Generated symptom bullet | allow-listed |
+
+Fixes SPIR-V validation on geometry shaders rewritten for single-lane subgroups on Qualcomm (`subgroupSupportedStages=0x30`) and prevents duplicate `Location` `Input` variables in `vka_spv_gs_link`.
+### Cross-format compute storage image alias copy (2026-11-28)
+
+| File | Hunks | Change | Marker |
+|---|---|---|---|
+| `dm/gfx/vk_android/vka.h` | 2 | Include `vka_csalias.h`; declare `vka_tex_csa_probe` and `vka_tex_alias_copy` | `PEANUTS` |
+| `dm/gfx/vk_android/vka_csalias.h` | new | Pure-C alias detection (`vka_csa_find`) and per-dispatch disjoint scratch cache slot helpers (`vka_csa_slot_find`, `vka_csa_slot_pick`) | `PEANUTS` |
+| `dm/gfx/vk_android/vka_draw.c` | 5 | `g_csa` overrides, `cs_img_alias_prep` (default off via `DM_VK_CS_IMG_ALIAS`), and storage binding override in `stage_writes` | `PEANUTS` |
+| `dm/gfx/vk_android/vka_tex.c` | 2 | Shared `dim_view_fmt_ovr` helper (`id_view` + `vka_tex_alias_copy`), `vka_tex_csa_probe`, and `vka_tex_alias_copy` scratch cache | `PEANUTS` |
+| `dm/host/tests/Makefile` | 2 | Build and run `t_android_csalias` | `PEANUTS` |
+| `dm/host/tests/t_android_csalias.c` | new | Unit tests for `vka_csa_find` and scratch slot selection/eviction | `PEANUTS` |
+| `docs/env_switches.tsv` | 1 | `DM_VK_CS_IMG_ALIAS` (`[PEANUTS]`) | `[PEANUTS]` |
+| `docs/advanced_settings.tsv` | 1 | `DM_VK_CS_IMG_ALIAS` developer row | allow-listed |
+| `docs/reference/rendering.md` | 1 | Cross-format in-place compute storage image aliasing entry | `PEANUTS` |
+| `docs/agents/symptoms.md` | 1 | Generated symptom bullet | allow-listed |
+
+Opt-in (`DM_VK_CS_IMG_ALIAS=1`, default `0`) copy of read-only compute storage images that alias a written storage image of the same subresource through a different view format or numeric class, avoiding Adreno's in-place 8x4 wave/tile read-write hazard.
+
 ### `.nup` reads of 2 GiB or more on macOS (2026-11-29)
 
 macOS's `pread` refuses one read of 2 GiB or more (`EINVAL`), and Python's `os.pread` passes the size on as it is. A whole-file read of a `.nup` entry that
@@ -5329,3 +5356,25 @@ The owner put five more games on the release list (2026-12-01), on Tier A eviden
 | `android/app/gradle.properties` | 1 | `nxGames` = the release titles (151) | `# PEANUTS:` comment line above the row |
 | `dm/tools/tests/test_android_frame_rate_games.py` | 1 | the five games' pinned caps, from the module's own harness | `# PEANUTS:` comment line above the rows |
 | `dm/games/<title ID>/README.md` (five) | 1 each | on the release list | `<!-- PEANUTS: ... -->` |
+### Frame generation: generated frames wait for their game frame's fence at the present (2026-11-25, AYN Thor test build)
+
+`present_main` queued each generated frame with `gi.fence = 0`, so `present_one` skipped the CPU pre-wait (`DM_VK_PRESENT_PREWAIT`) and the copy's
+timeline wait for it: with host-signalled timelines (`DM_VK_TL_HOST`) the driver could hold a generated frame's copy back while Android already showed the
+image (black bands on the AYN Thor, gone with `DM_VK_TL_HOST=0`). `DM_LSFG_GEN_PREWAIT` (live, default 1) gives each generated frame the game frame's fence;
+`0` keeps fence 0. Generated frames keep ticket 0, so `pres_note`, `g_pq_done`, the `DM_VK_TEST_HANG` ticket and the screenshot (`!it->src`) are
+unchanged; the fence is one `vka_fence_queued()` took, so the `tl_queued` clamp does not apply to it.
+
+| File | Hunks | Change | Marker |
+|---|---|---|---|
+| `dm/gfx/vk_android/vka_present.c` | 1 | `present_main`: `gi.fence = it.fence` while `DM_LSFG_GEN_PREWAIT` is non-zero (`VKA_ENV`, read once per game frame that generated) | `// PEANUTS` |
+| `docs/env_switches.tsv` | 1 row | `DM_LSFG_GEN_PREWAIT` | `[PEANUTS]` |
+| `docs/advanced_settings.tsv` | 1 row | `DM_LSFG_GEN_PREWAIT`, tier `developer` (as `advanced_switches.py` writes it) | generated table, in `peanuts/upstream-unmarked.txt` |
+### vk_android: unplace() sparse copy-back and single-pass read (2026-11-30)
+
+`unplace()` in `dm/gfx/vk_android/vka_mem.c` previously scanned each placed-memory page word-by-word, re-read non-zero pages a second time into the temporary buffer, and then `memcpy`'d the entire `n`-byte range back into fresh anonymous memory, faulting in every zero page. Staging each 4 KiB page on the stack once while recording a non-zero page bitmap and copying only non-zero pages back skips zero-page anonymous faults (52-65% skipped on Sea of Stars, cutting pure give-back stall time by 40.9-55.9% and minor faults by 61.5-63.3% across Turnip T30 and Qualcomm 512.762.41).
+
+| File | Hunks | Change | Marker |
+|---|---|---|---|
+| `dm/gfx/vk_android/vka_mem.c` | 3 | stage each page once into `pg[512]` with a non-zero bitmap, copy only non-zero pages back to `dst`, and log sparse give-back stats | `// PEANUTS` / `// PEANUTS begin`/`end` |
+
+Upstream candidate: yes (general `unplace()` give-back speedup for every game).

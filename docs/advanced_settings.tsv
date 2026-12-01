@@ -149,9 +149,11 @@ DM_LSFG	developer	Performance			text			both
 DM_LSFG_DLL	developer	Diagnostics			text			both						
 DM_LSFG_DUMP	developer	Performance			text			both						
 DM_LSFG_FLOW	developer	Performance			text			both						
+DM_LSFG_GEN_PREWAIT	developer	Performance			text			both						
 DM_LSFG_MIN_FPS	advanced	Performance	Frame generation floor	generated frames look bad when the game runs slowly (raise it); 0 always generates	number	0..120 fps|0,30,45,60	30 fps	game						
 DM_LSFG_MULT	developer	Performance			text			both						
 DM_LSFG_TARGET	developer	Performance			text			both						
+DM_MAIN_HANDOFF_NOTIFY	internal	Game			text			both						Launcher-managed handoff timing on matched profiles.
 DM_MARK_DRAWS	developer	Diagnostics			text			both						
 DM_MARK_KEYS_STOP	developer	Input			text			both						
 DM_MAX_RES	developer	Diagnostics			text			both						
@@ -501,6 +503,7 @@ DM_VK_BC_RT	developer	Graphics			text			both
 DM_VK_BIGIMG_MB	developer	Diagnostics			text			both						
 DM_VK_BIND_LOG	developer	Diagnostics			text			both						
 DM_VK_BISECT	developer	Diagnostics			text			both						
+DM_VK_BLEND_COPY	developer	Graphics			text			both						
 DM_VK_CAPTURE	internal	Diagnostics			text			both						Mac or iOS only
 DM_VK_CHUNK	developer	Graphics			text			both						
 DM_VK_CHUNK_PASS	developer	Graphics			text			both						
@@ -511,6 +514,7 @@ DM_VK_CRT	developer	Graphics			text			both
 DM_VK_CRT_LINES	developer	Graphics			text			both						
 DM_VK_CS_ASYNC	developer	Graphics			text			both						
 DM_VK_CS_ASYNC_RETYPE	developer	Graphics			text			both						
+DM_VK_CS_IMG_ALIAS	developer	Graphics			text			both						
 DM_VK_CS_LANE	developer	Performance			text			both						
 DM_VK_CS_LANE_MEM_MB	developer	Performance			text			both						
 DM_VK_CS_SHARED_OVER	developer	Diagnostics			text			both						
