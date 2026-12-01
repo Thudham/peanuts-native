@@ -16,9 +16,9 @@ on:
         required: false
         default: "504"
       pack_engine:
-        description: "Pack engine property (-PnxPackEngine): real or device"
+        description: "Pack engine property (-PnxPackEngine): native or fake"
         required: true
-        default: "real"
+        default: "native"
       app_name:
         description: "nxApp property"
         required: true
@@ -28,9 +28,9 @@ on:
         required: true
         default: "Peanuts Native 0.1.10"
       app_id:
-        description: "Optional custom applicationId (-PnxAppId) for side-by-side install"
+        description: "Optional custom applicationId suffix (-PnxAppId) for side-by-side install"
         required: false
-        default: "dev.nxnative.android.peanuts0110"
+        default: "peanuts0110"
       games:
         description: "Optional comma-separated title IDs (-PnxGames)"
         required: false
